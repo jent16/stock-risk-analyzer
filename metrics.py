@@ -175,3 +175,73 @@ def portfolio_returns(
     w = pd.Series({t: weights[t] / 100.0 for t in returns.columns if t in weights})
     w = w.reindex(returns.columns).fillna(0)
     return (returns * w).sum(axis=1)
+
+
+def drawdown_series(ticker_returns: pd.Series) -> pd.Series:
+    """Return the underwater drawdown path as a negative percentage series."""
+    cumulative = (1 + ticker_returns).cumprod()
+    peak = cumulative.cummax()
+    return (cumulative - peak) / peak
+
+
+def annualized_return(ticker_returns: pd.Series) -> float:
+    """Annualize total return over the sample period."""
+    if ticker_returns.empty:
+        return 0.0
+    cumulative = (1 + ticker_returns).cumprod()
+    total_return = float(cumulative.iloc[-1] - 1)
+    periods = len(ticker_returns)
+    return float((1 + total_return) ** (252 / periods) - 1)
+
+
+def annualized_volatility(ticker_returns: pd.Series) -> float:
+    """Annualize daily return volatility."""
+    if ticker_returns.empty:
+        return 0.0
+    return float(ticker_returns.std() * np.sqrt(252))
+
+
+def sortino_ratio(
+    ticker_returns: pd.Series, risk_free: float = DEFAULT_RISK_FREE_RATE
+) -> float:
+    """Calculate annualized Sortino ratio using downside deviation."""
+    downside = ticker_returns[ticker_returns < 0]
+    if downside.empty or downside.std() == 0:
+        return float("nan")
+    excess = ticker_returns.mean() * 252 - risk_free
+    downside_std = downside.std() * np.sqrt(252)
+    return float(excess / downside_std)
+
+
+def safe_sortino_ratio(
+    ticker_returns: pd.Series, risk_free: float = DEFAULT_RISK_FREE_RATE
+) -> float | None:
+    """Calculate Sortino ratio with guards against invalid inputs."""
+    if len(ticker_returns) < MIN_TRADING_DAYS:
+        return None
+    value = sortino_ratio(ticker_returns, risk_free)
+    if value is None or np.isnan(value):
+        return None
+    return value
+
+
+def tracking_error(
+    portfolio: pd.Series, benchmark: pd.Series
+) -> float | None:
+    """Annualized standard deviation of active returns."""
+    aligned = pd.concat([portfolio, benchmark], axis=1).dropna()
+    if len(aligned) < MIN_TRADING_DAYS:
+        return None
+    active = aligned.iloc[:, 0] - aligned.iloc[:, 1]
+    if active.std() == 0:
+        return 0.0
+    return float(active.std() * np.sqrt(252))
+
+
+def excess_return_vs_benchmark(
+    portfolio: pd.Series, benchmark: pd.Series
+) -> float | None:
+    """Annualized return difference between portfolio and benchmark."""
+    if len(portfolio) < MIN_TRADING_DAYS or len(benchmark) < MIN_TRADING_DAYS:
+        return None
+    return annualized_return(portfolio) - annualized_return(benchmark)
