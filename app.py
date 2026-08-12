@@ -454,20 +454,45 @@ def render_benchmark_comparison(
         _benchmark_comparison_row("Portfolio", portfolio_ret, benchmark_ret),
         _benchmark_comparison_row(benchmark, benchmark_ret, None),
     ]
-    comparison_df = pd.DataFrame(rows).set_index("Name")
+
+    # Formatted to strings here rather than left numeric with a Styler na_rep:
+    # the grid renders missing numeric cells as "None" regardless of na_rep,
+    # and "excess return vs itself" is genuinely not applicable for the
+    # benchmark row rather than a missing value.
+    percent_cols = frozenset(
+        {
+            "Ann. Return",
+            "Ann. Volatility",
+            "Max Drawdown",
+            "Excess Return",
+            "Tracking Error",
+        }
+    )
+    column_order = (
+        "Ann. Return",
+        "Ann. Volatility",
+        "Sharpe",
+        "Sortino",
+        "Max Drawdown",
+        "Excess Return",
+        "Tracking Error",
+    )
+
+    formatted = []
+    for row in rows:
+        display = {"Name": row["Name"]}
+        for column in column_order:
+            value = row.get(column)
+            if value is None or (isinstance(value, float) and pd.isna(value)):
+                display[column] = "—"
+            elif column in percent_cols:
+                display[column] = f"{value:.2%}"
+            else:
+                display[column] = f"{value:.2f}"
+        formatted.append(display)
+
     st.dataframe(
-        comparison_df.style.format(
-            {
-                "Ann. Return": "{:.2%}",
-                "Ann. Volatility": "{:.2%}",
-                "Sharpe": lambda v: f"{v:.2f}" if pd.notna(v) else "N/A",
-                "Sortino": lambda v: f"{v:.2f}" if pd.notna(v) else "N/A",
-                "Max Drawdown": "{:.2%}",
-                "Excess Return": "{:.2%}",
-                "Tracking Error": "{:.2%}",
-            },
-            na_rep="—",
-        ),
+        pd.DataFrame(formatted).set_index("Name"),
         width="stretch",
     )
 
@@ -893,7 +918,7 @@ with tab_charts:
         st.plotly_chart(drawdown_fig, width="stretch")
         st.caption("Underwater drawdown from prior peaks. Deeper valleys mean larger losses.")
 
-    st.subheader("Rolling 30-Day Volatility")
+    st.subheader("Rolling 30-Day Volatility (Annualized)")
     rolling_returns = returns[[c for c in returns.columns if c in valid_weights]]
     rolling_fig = rolling_volatility_chart(rolling_returns)
     if rolling_fig is None:

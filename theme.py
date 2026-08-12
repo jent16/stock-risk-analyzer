@@ -33,27 +33,32 @@ CARD_GLOW = "0 4px 20px rgba(0, 0, 0, 0.35)"
 NAV_ACTIVE_BG = "#152238"
 
 # Charts
+# Distinct hues, not shades of one. Series are told apart by color alone, so a
+# monochrome ramp makes any portfolio beyond a couple of holdings unreadable.
 CHART_HOLDING_COLORS = [
-    "#4B8BF4",
-    "#5BA4E6",
-    "#6BB6D6",
-    "#7CB8FF",
-    "#5B8DEF",
+    "#4B8BF4",  # blue
+    "#E8B86A",  # amber
+    "#A78BFA",  # violet
+    "#38BDF8",  # cyan
+    "#F472B6",  # pink
+    "#FB923C",  # orange
+    "#5EEAD4",  # aqua
+    "#BEF264",  # lime
 ]
 CHART_HIGHLIGHT = "#E8B86A"
 CHART_PORTFOLIO = "#8B9CF6"
 CHART_GRID = "rgba(148, 163, 184, 0.08)"
 
-TICKER_COLOR_MAP: dict[str, str] = {
-    "AAPL": CHART_HOLDING_COLORS[0],
-    "SPY": CHART_HOLDING_COLORS[1],
-    "TSLA": CHART_HIGHLIGHT,
-    "Portfolio": CHART_PORTFOLIO,
-}
+# The portfolio aggregate is not a holding; it keeps its own reserved color so
+# adding or removing a holding never recolors it.
+PORTFOLIO_SERIES = "Portfolio"
 
-HEATMAP_LOW = BRAND_PRIMARY
-HEATMAP_MID = SURFACE_CARD
-HEATMAP_HIGH = CHART_HOLDING_COLORS[2]
+# Correlation is diverging data on [-1, 1]. Both ends need their own hue or the
+# sign is unreadable, and the midpoint must not match the page background.
+# Warm at +1 is deliberate: high correlation is the concentrated, riskier end.
+HEATMAP_LOW = "#38BDF8"
+HEATMAP_MID = "#334155"
+HEATMAP_HIGH = "#F87171"
 
 # Comparison overlays (muted secondary lines)
 SECTOR_COMPARISON_COLORS = [
