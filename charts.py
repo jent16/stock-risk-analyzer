@@ -19,6 +19,7 @@ from theme import (
     chart_layout_colors,
 )
 from metrics import drawdown_series
+from positions import MA_LONG, MA_SHORT
 
 _layout = chart_layout_colors()
 PAGE_BG = _layout["page_bg"]
@@ -29,6 +30,10 @@ MUTED_TEXT = _layout["muted_text"]
 # Labels drawn on top of a filled mark, not on the page.
 LABEL_ON_DARK = TEXT_COLOR
 LABEL_ON_LIGHT = PAGE_BG
+
+# Cost basis is the one level the user supplied, so it gets its own color
+# rather than blending into the derived reference lines.
+COST_BASIS_LINE = "#E8B86A"
 
 HEATMAP_SCALE = [
     [0.0, HEATMAP_LOW],
@@ -69,6 +74,7 @@ __all__ = [
     "HEATMAP_SCALE",
     "PAGE_BG",
     "comparison_legend_label",
+    "position_price_chart",
     "readable_text_color",
     "series_color_map",
     "correlation_heatmap",
@@ -383,6 +389,63 @@ def sector_exposure_chart(sector_allocations: dict[str, float]) -> go.Figure | N
         yaxis=dict(tickfont=dict(color=MUTED_TEXT)),
     )
     return fig
+
+
+def position_price_chart(
+    close: pd.Series,
+    levels,
+    color: str = CHART_PORTFOLIO,
+    avg_cost: float | None = None,
+) -> go.Figure | None:
+    """Price history for one holding with its reference levels drawn on top.
+
+    Levels are horizontal lines rather than a legend entry each: the point is
+    where price sits relative to them, which is read off the y-axis.
+    """
+    series = close.dropna()
+    if series.empty:
+        return None
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=series.index,
+            y=series.values,
+            name="Price",
+            mode="lines",
+            line=dict(width=2, color=color),
+            hovertemplate="%{x|%b %d, %Y}<br>$%{y:,.2f}<extra></extra>",
+        )
+    )
+
+    if levels is not None:
+        for value, label, dash in (
+            (levels.period_high, "Period high", "dot"),
+            (levels.period_low, "Period low", "dot"),
+            (levels.ma_short, f"{MA_SHORT}-day avg", "dash"),
+            (levels.ma_long, f"{MA_LONG}-day avg", "dash"),
+        ):
+            if value is None:
+                continue
+            fig.add_hline(
+                y=value,
+                line=dict(color=MUTED_TEXT, width=1, dash=dash),
+                annotation_text=f"{label} ${value:,.2f}",
+                annotation_position="top left",
+                annotation_font=dict(color=MUTED_TEXT, size=10),
+            )
+
+    if avg_cost is not None and avg_cost > 0:
+        fig.add_hline(
+            y=avg_cost,
+            line=dict(color=COST_BASIS_LINE, width=1.5, dash="solid"),
+            annotation_text=f"Avg cost ${avg_cost:,.2f}",
+            annotation_position="bottom left",
+            annotation_font=dict(color=COST_BASIS_LINE, size=10),
+        )
+
+    fig.update_xaxes(title_text="Date")
+    return _base_layout(fig, "", "Price ($)", height=320)
 
 
 def drawdown_chart(

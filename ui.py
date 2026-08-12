@@ -334,6 +334,149 @@ def generate_portfolio_insight(
     return "Your portfolio shows " + ", and ".join(parts) + "."
 
 
+RISK_SHARE_COPY: dict[str, str] = {
+    "bad": "drives more of the portfolio's risk than its size suggests",
+    "good": "contributes less risk than its size suggests",
+    "neutral": "contributes risk roughly in line with its size",
+}
+
+
+def format_signed_currency(amount: float) -> str:
+    """Format a gain or loss with an explicit sign."""
+    sign = "+" if amount >= 0 else "−"
+    return f"{sign}${abs(amount):,.2f}"
+
+
+def format_signed_percent(fraction: float) -> str:
+    """Format a gain or loss percentage with an explicit sign."""
+    sign = "+" if fraction >= 0 else "−"
+    return f"{sign}{abs(fraction):.2%}"
+
+
+def render_position_header(
+    ticker: str,
+    weight_pct: float,
+    risk_pct: float | None,
+    risk_share: str,
+    levels,
+    pnl,
+) -> None:
+    """Render the headline row for one holding: price, P&L, weight, risk share."""
+    risk_color = COLORS.get(risk_share, COLORS["neutral"])
+    price = f"${levels.current:,.2f}" if levels is not None else "N/A"
+    risk_display = "—" if risk_pct is None else f"{risk_pct:.1f}%"
+
+    if pnl.known:
+        change_color = COLORS["good"] if pnl.gain_amount >= 0 else COLORS["bad"]
+        change = (
+            f"{format_signed_percent(pnl.gain_pct)} "
+            f"({format_signed_currency(pnl.gain_amount)})"
+        )
+        change_note = f"since purchase at ${pnl.avg_cost:,.2f}"
+    else:
+        change_color = THEME["text_muted"]
+        change = "—"
+        change_note = "add shares and avg cost to see gain/loss"
+
+    st.markdown(
+        f"""
+        <div style="
+            background: {THEME['card_bg']};
+            border: {THEME['card_border']};
+            border-left: 3px solid {risk_color};
+            padding: 14px 18px;
+            border-radius: 12px;
+            margin-bottom: 10px;
+            box-shadow: {THEME['card_glow']};
+            display: flex; flex-wrap: wrap; gap: 28px; align-items: baseline;
+        ">
+            <div>
+                <div style="font-size: 1.35rem; font-weight: 700;
+                    color: {THEME['text_primary']};">{ticker}</div>
+                <div style="font-size: 0.72rem; color: {THEME['text_muted']};
+                    text-transform: uppercase; letter-spacing: 0.04em;">
+                    current price
+                </div>
+                <div style="font-size: 1.5rem; font-weight: 700;
+                    color: {THEME['metric_value']};">{price}</div>
+            </div>
+            <div>
+                <div style="font-size: 0.72rem; color: {THEME['text_muted']};
+                    text-transform: uppercase; letter-spacing: 0.04em;">
+                    change since purchase
+                </div>
+                <div style="font-size: 1.25rem; font-weight: 700;
+                    color: {change_color};">{change}</div>
+                <div style="font-size: 0.7rem; color: {THEME['text_muted']};">
+                    {change_note}
+                </div>
+            </div>
+            <div>
+                <div style="font-size: 0.72rem; color: {THEME['text_muted']};
+                    text-transform: uppercase; letter-spacing: 0.04em;">
+                    % of portfolio
+                </div>
+                <div style="font-size: 1.25rem; font-weight: 700;
+                    color: {THEME['text_primary']};">{weight_pct:.1f}%</div>
+            </div>
+            <div>
+                <div style="font-size: 0.72rem; color: {THEME['text_muted']};
+                    text-transform: uppercase; letter-spacing: 0.04em;">
+                    % of portfolio risk
+                </div>
+                <div style="font-size: 1.25rem; font-weight: 700;
+                    color: {risk_color};">{risk_display}</div>
+                <div style="font-size: 0.7rem; color: {THEME['text_muted']};">
+                    {RISK_SHARE_COPY[risk_share]}
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_price_levels(levels) -> None:
+    """Render period high/low, moving averages, and position within the range."""
+    if levels is None:
+        st.caption("No price data available for this holding.")
+        return
+
+    cols = st.columns(4)
+    with cols[0]:
+        st.metric("Period high", f"${levels.period_high:,.2f}")
+        st.caption(f"{levels.pct_from_high:.1%} from high")
+    with cols[1]:
+        st.metric("Period low", f"${levels.period_low:,.2f}")
+        st.caption(f"{levels.pct_above_low:+.1%} above low")
+    with cols[2]:
+        st.metric(
+            "50-day avg",
+            f"${levels.ma_short:,.2f}" if levels.ma_short else "—",
+        )
+        if levels.ma_short:
+            st.caption(
+                "above" if levels.current >= levels.ma_short else "below"
+            )
+    with cols[3]:
+        st.metric(
+            "200-day avg",
+            f"${levels.ma_long:,.2f}" if levels.ma_long else "—",
+        )
+        if levels.ma_long:
+            st.caption(
+                "above" if levels.current >= levels.ma_long else "below"
+            )
+
+    st.progress(
+        min(max(levels.range_position, 0.0), 1.0),
+        text=(
+            f"Sits {levels.range_position:.0%} of the way up its "
+            "range for the period"
+        ),
+    )
+
+
 def render_color_legend() -> None:
     """Render green/gray/red color legend."""
     st.markdown(

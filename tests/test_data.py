@@ -55,6 +55,21 @@ def test_build_returns_keeps_holdings_and_benchmark():
     assert result.dropped == {}
 
 
+def test_build_returns_carries_close_prices():
+    """Position analysis needs prices, not just returns."""
+    close = _close_frame(["AAPL", "SPY"])
+    result = build_returns(close, ["AAPL"], "SPY")
+
+    assert set(result.close.columns) == {"AAPL", "SPY"}
+    assert result.close["AAPL"].iloc[-1] == pytest.approx(120.0)
+
+
+def test_failed_load_has_empty_close():
+    result = load_returns(["AAPL"], "1y", "SPY", lambda t, p: pd.DataFrame())
+
+    assert result.close.empty
+
+
 def test_build_returns_flags_unknown_ticker():
     close = _close_frame(["AAPL", "SPY"])
     result = build_returns(close, ["AAPL", "BOGUS"], "SPY")

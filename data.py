@@ -51,6 +51,7 @@ class ReturnsResult:
     returns: pd.DataFrame
     dropped: dict[str, str] = field(default_factory=dict)
     error: str | None = None
+    close: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     @property
     def ok(self) -> bool:
@@ -125,7 +126,9 @@ def build_returns(
         )
 
     close_df = pd.DataFrame(valid)
-    return ReturnsResult(close_df.pct_change().dropna(), dropped)
+    return ReturnsResult(
+        close_df.pct_change().dropna(), dropped, close=close_df
+    )
 
 
 def load_returns(

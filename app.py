@@ -9,9 +9,12 @@ from charts import (
     correlation_heatmap,
     cumulative_returns_chart,
     drawdown_chart,
+    position_price_chart,
     rolling_volatility_chart,
     sector_exposure_chart,
+    series_color_map,
 )
+from positions import build_positions
 from metrics import (
     annualized_return,
     annualized_volatility,
@@ -64,6 +67,8 @@ from ui import (
     render_health_summary,
     render_hero,
     render_learn_tab,
+    render_position_header,
+    render_price_levels,
     render_risk_metric,
     style_metrics_table,
 )
@@ -378,6 +383,152 @@ def render_portfolio_editor() -> pd.DataFrame:
         "Estimated shares use your reference portfolio value and latest prices."
     )
     return holdings
+
+
+def render_cost_basis_editor(tickers: list[str]) -> dict[str, dict[str, float]]:
+    """Collect shares and average cost per holding, returning entered rows only.
+
+    Cost basis is kept separate from the allocation table on purpose: weights
+    describe the portfolio you want, cost basis records what you actually paid,
+    and one is useful without the other.
+    """
+    stored = st.session_state.get("cost_basis", {})
+    editor_df = pd.DataFrame(
+        {
+            "ticker": tickers,
+            "shares": [stored.get(t, {}).get("shares") for t in tickers],
+            "avg_cost": [stored.get(t, {}).get("avg_cost") for t in tickers],
+        }
+    )
+    # Coerce to float: an all-empty column would otherwise be object dtype and
+    # the editor parses typed values against the column's type. Empty cells
+    # still display as "None" — that is the grid's own missing-number
+    # rendering, which a NumberColumn gives no way to override.
+    for column in ("shares", "avg_cost"):
+        editor_df[column] = pd.to_numeric(editor_df[column], errors="coerce")
+
+    edited = st.data_editor(
+        editor_df,
+        hide_index=True,
+        width="stretch",
+        key="cost_basis_editor",
+        column_config={
+            "ticker": st.column_config.TextColumn("Ticker", disabled=True),
+            # step drives rounding on entry, not just the spinner increment:
+            # a step of 1.0 silently turns 180.50 into 180. Fractional shares
+            # and cent-level cost basis both have to survive being typed.
+            "shares": st.column_config.NumberColumn(
+                "Shares", min_value=0.0, step=0.0001, format="%.4f"
+            ),
+            "avg_cost": st.column_config.NumberColumn(
+                "Avg cost / share ($)", min_value=0.0, step=0.01, format="%.2f"
+            ),
+        },
+    )
+
+    cost_basis: dict[str, dict[str, float]] = {}
+    for _, row in edited.iterrows():
+        shares = row["shares"]
+        avg_cost = row["avg_cost"]
+        if pd.isna(shares) or pd.isna(avg_cost):
+            continue
+        if shares <= 0 or avg_cost <= 0:
+            continue
+        cost_basis[row["ticker"]] = {
+            "shares": float(shares),
+            "avg_cost": float(avg_cost),
+        }
+
+    st.session_state.cost_basis = cost_basis
+    return cost_basis
+
+
+def render_position_metrics(position) -> None:
+    """Render the risk metric cards for a single holding."""
+    metric_defs = [
+        ("VaR (95%)", position.metrics["var"], "var"),
+        ("Max Drawdown", position.metrics["max_drawdown"], "max_drawdown"),
+        ("Sharpe Ratio", position.metrics["sharpe"], "sharpe"),
+        ("Sortino Ratio", position.metrics["sortino"], "sortino"),
+    ]
+    if position.metrics["beta"] is not None:
+        metric_defs.append(("Beta", position.metrics["beta"], "beta"))
+
+    cols = st.columns(len(metric_defs))
+    for column, (label, value, metric_key) in zip(cols, metric_defs):
+        with column:
+            render_risk_metric(label, value, metric_key, show_learn_more=False)
+
+
+def render_positions_tab(
+    returns: pd.DataFrame,
+    close: pd.DataFrame,
+    valid_weights: dict[str, float],
+    benchmark: str,
+) -> None:
+    """Render a full analysis section for every holding."""
+    tickers = sorted(valid_weights)
+    if not tickers:
+        st.info("Add holdings with weights to see individual stock analysis.")
+        return
+
+    with st.expander("Cost basis — enter what you paid", expanded=False):
+        st.caption(
+            "Optional. Shares and average cost per share drive the gain/loss "
+            "figures below. Rows left blank show “—” rather than a guess."
+        )
+        cost_basis = render_cost_basis_editor(tickers)
+
+    positions = build_positions(
+        returns, close, valid_weights, benchmark, cost_basis
+    )
+
+    if cost_basis:
+        invested = sum(p.pnl.cost_basis or 0 for p in positions)
+        current_value = sum(p.pnl.market_value or 0 for p in positions)
+        if invested > 0:
+            total_gain = current_value - invested
+            st.metric(
+                "Total value of priced positions",
+                f"${current_value:,.2f}",
+                delta=f"{total_gain:+,.2f} ({total_gain / invested:+.2%})",
+            )
+            st.caption(
+                "Covers only holdings with a cost basis entered above, so it "
+                "may not be your whole portfolio."
+            )
+
+    render_color_legend()
+    colors = series_color_map(tickers)
+
+    for position in positions:
+        st.divider()
+        render_position_header(
+            position.ticker,
+            position.weight_pct,
+            position.risk_pct,
+            position.risk_share,
+            position.levels,
+            position.pnl,
+        )
+
+        chart = (
+            position_price_chart(
+                close[position.ticker],
+                position.levels,
+                color=colors[position.ticker],
+                avg_cost=position.pnl.avg_cost,
+            )
+            if position.ticker in close.columns
+            else None
+        )
+        if chart is not None:
+            st.plotly_chart(
+                chart, width="stretch", key=f"price_{position.ticker}"
+            )
+
+        render_price_levels(position.levels)
+        render_position_metrics(position)
 
 
 def render_individual_metrics(returns: pd.DataFrame, benchmark: str) -> None:
@@ -772,6 +923,7 @@ if not returns_result.ok:
     st.stop()
 
 returns = returns_result.returns
+close_prices = returns_result.close
 
 date_range = ""
 if returns.index.size > 0:
@@ -814,9 +966,13 @@ if weights_ok:
 holding_cols = [c for c in returns.columns if c in valid_weights]
 avg_corr = average_pairwise_correlation(returns[holding_cols])
 
-tab_overview, tab_holdings, tab_charts, tab_learn = st.tabs(
-    ["Overview", "Holdings", "Charts", "Learn"]
-)
+(
+    tab_overview,
+    tab_positions,
+    tab_holdings,
+    tab_charts,
+    tab_learn,
+) = st.tabs(["Overview", "Positions", "Holdings", "Charts", "Learn"])
 
 with tab_overview:
     if weights_ok and portfolio_ret is not None:
@@ -898,6 +1054,15 @@ with tab_overview:
         width="stretch",
     )
     st.caption(CHART_GUIDE["cumulative"])
+
+with tab_positions:
+    st.subheader("Individual Stock Analysis")
+    st.caption(
+        "One section per holding: current price and levels, its share of the "
+        "portfolio, its share of the portfolio's risk, and gain/loss against "
+        "your cost basis."
+    )
+    render_positions_tab(returns, close_prices, valid_weights, benchmark)
 
 with tab_holdings:
     st.subheader("Individual Ticker Metrics")

@@ -14,11 +14,13 @@ from charts import (
     contrast_ratio,
     correlation_heatmap,
     cumulative_returns_chart,
+    position_price_chart,
     readable_text_color,
     rolling_volatility_chart,
     sector_exposure_chart,
     series_color_map,
 )
+from positions import price_levels
 from theme import CHART_HOLDING_COLORS, CHART_PORTFOLIO, SURFACE_PAGE
 
 
@@ -187,6 +189,46 @@ def test_pie_labels_are_colored_per_slice():
 
     assert isinstance(label_colors, (list, tuple))
     assert len(label_colors) == 3
+
+
+# --- position price chart ------------------------------------------------
+
+
+def test_position_price_chart_draws_reference_levels():
+    close = pd.Series(
+        [100.0, 120.0, 90.0, 110.0],
+        index=pd.date_range("2025-01-01", periods=4, freq="B"),
+    )
+    fig = position_price_chart(close, price_levels(close))
+    line_ys = {shape.y0 for shape in fig.layout.shapes}
+
+    assert 120.0 in line_ys, "period high missing"
+    assert 90.0 in line_ys, "period low missing"
+
+
+def test_position_price_chart_marks_cost_basis():
+    close = pd.Series(
+        [100.0, 110.0],
+        index=pd.date_range("2025-01-01", periods=2, freq="B"),
+    )
+    fig = position_price_chart(close, price_levels(close), avg_cost=95.0)
+
+    assert 95.0 in {shape.y0 for shape in fig.layout.shapes}
+
+
+def test_position_price_chart_omits_cost_basis_when_absent():
+    close = pd.Series(
+        [100.0, 110.0],
+        index=pd.date_range("2025-01-01", periods=2, freq="B"),
+    )
+    with_cost = position_price_chart(close, price_levels(close), avg_cost=95.0)
+    without = position_price_chart(close, price_levels(close))
+
+    assert len(without.layout.shapes) == len(with_cost.layout.shapes) - 1
+
+
+def test_position_price_chart_none_for_empty_series():
+    assert position_price_chart(pd.Series(dtype=float), None) is None
 
 
 def test_charts_omit_titles_duplicated_by_section_headers():
