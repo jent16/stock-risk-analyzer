@@ -42,6 +42,7 @@ _PORTFOLIO_EXPORTS = (
     "load_sample_portfolio",
     "normalize_weights",
     "parse_csv",
+    "reconcile_weights",
     "resolve_ticker_queries",
     "resolve_ticker_query",
     "save_portfolio",
@@ -67,6 +68,7 @@ from portfolio import (
     load_sample_portfolio,
     normalize_weights,
     parse_csv,
+    reconcile_weights,
     resolve_ticker_queries,
     save_portfolio,
     sector_weights,
@@ -862,10 +864,25 @@ if returns.index.size > 0:
     date_range = f"{start} – {end} ({len(returns)} days)"
 
 weights = df_to_weights(holdings)
-valid_weights = {t: weights[t] for t in returns.columns if t in weights}
-weights_ok = weights_are_valid(holdings)
+valid_weights, dropped_weights, covered_pct = reconcile_weights(
+    weights, returns.columns
+)
+weights_ok = weights_are_valid(holdings) and bool(valid_weights)
 
 render_hero(period, len(valid_weights), date_range, weights_ok)
+
+if dropped_weights:
+    dropped_summary = ", ".join(
+        f"**{ticker}** ({weight:.1f}%)"
+        for ticker, weight in sorted(
+            dropped_weights.items(), key=lambda item: -item[1]
+        )
+    )
+    st.warning(
+        f"No usable price data for {dropped_summary}. "
+        f"Metrics below cover the remaining {covered_pct:.1f}% of your "
+        "allocation, rescaled to 100%."
+    )
 
 portfolio_ret = None
 port_sharpe = None
@@ -921,7 +938,15 @@ with tab_overview:
         st.subheader(f"Portfolio vs {benchmark}")
         render_benchmark_comparison(portfolio_ret, benchmark, returns)
 
-        export_csv = _build_export_csv(holdings, portfolio_ret, benchmark, returns)
+        analyzed_holdings = pd.DataFrame(
+            {
+                "ticker": list(valid_weights.keys()),
+                "weight_pct": list(valid_weights.values()),
+            }
+        )
+        export_csv = _build_export_csv(
+            analyzed_holdings, portfolio_ret, benchmark, returns
+        )
         st.download_button(
             "Download report (CSV)",
             data=export_csv,

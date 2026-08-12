@@ -79,6 +79,9 @@ def beta(ticker_returns: pd.Series, market_returns: pd.Series) -> float:
     ticker and market returns to the variance of market returns. Both
     series should cover the same date range.
 
+    Covariance and variance both use the sample estimator (ddof=1) so the
+    ratio is unbiased; mixing estimators scales beta by (n-1)/n.
+
     Parameters
     ----------
     ticker_returns : pd.Series
@@ -92,7 +95,7 @@ def beta(ticker_returns: pd.Series, market_returns: pd.Series) -> float:
         Beta coefficient (1.0 means market-level volatility).
     """
     cov = np.cov(ticker_returns, market_returns)[0][1]
-    var = np.var(market_returns)
+    var = np.var(market_returns, ddof=1)
     return cov / var
 
 
@@ -201,16 +204,29 @@ def annualized_volatility(ticker_returns: pd.Series) -> float:
     return float(ticker_returns.std() * np.sqrt(252))
 
 
+def downside_deviation(ticker_returns: pd.Series) -> float:
+    """Annualized root-mean-square of returns below zero.
+
+    Squares only the losing days but averages over *every* period, which is
+    what makes this a deviation about zero rather than the standard deviation
+    of the losses alone. Averaging over the losing days only would divide by a
+    smaller count and measure spread around the mean loss, inflating Sortino.
+    """
+    if ticker_returns.empty:
+        return 0.0
+    losses = ticker_returns.clip(upper=0)
+    return float(np.sqrt((losses**2).mean()) * np.sqrt(252))
+
+
 def sortino_ratio(
     ticker_returns: pd.Series, risk_free: float = DEFAULT_RISK_FREE_RATE
 ) -> float:
     """Calculate annualized Sortino ratio using downside deviation."""
-    downside = ticker_returns[ticker_returns < 0]
-    if downside.empty or downside.std() == 0:
+    deviation = downside_deviation(ticker_returns)
+    if deviation == 0:
         return float("nan")
     excess = ticker_returns.mean() * 252 - risk_free
-    downside_std = downside.std() * np.sqrt(252)
-    return float(excess / downside_std)
+    return float(excess / deviation)
 
 
 def safe_sortino_ratio(

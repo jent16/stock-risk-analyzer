@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Literal
 
@@ -32,6 +32,7 @@ __all__ = [
     "load_sample_portfolio",
     "normalize_weights",
     "parse_csv",
+    "reconcile_weights",
     "resolve_ticker_queries",
     "resolve_ticker_query",
     "save_portfolio",
@@ -519,6 +520,42 @@ def delete_portfolio(name: str, path: Path | None = None) -> None:
         raise ValueError(f"Portfolio not found: {name}")
     del store[name]
     _save_portfolios_store(store, path)
+
+
+def reconcile_weights(
+    weights: dict[str, float], available: Iterable[str]
+) -> tuple[dict[str, float], dict[str, float], float]:
+    """Split requested weights into the priced subset and the unpriced remainder.
+
+    Tickers can drop out between input and analysis — an unknown symbol, or one
+    with too little history. Weighting the survivors at their original
+    percentages would leave the difference sitting as phantom cash and quietly
+    understate every risk metric, so the survivors are rescaled to sum to 100%.
+    The caller is expected to surface `dropped` rather than swallow it.
+
+    Parameters
+    ----------
+    weights : dict[str, float]
+        Requested allocation per ticker, as percentages.
+    available : Iterable[str]
+        Tickers that actually have return data.
+
+    Returns
+    -------
+    tuple[dict[str, float], dict[str, float], float]
+        Rescaled surviving weights, the dropped ticker weights, and the
+        percentage of the original allocation that survived.
+    """
+    available_set = set(available)
+    kept = {t: w for t, w in weights.items() if t in available_set}
+    dropped = {t: w for t, w in weights.items() if t not in available_set}
+
+    covered = float(sum(kept.values()))
+    if covered <= 0:
+        return {}, dropped, 0.0
+
+    rescaled = {t: w / covered * 100.0 for t, w in kept.items()}
+    return rescaled, dropped, covered
 
 
 def sector_weights(
