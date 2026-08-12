@@ -1,5 +1,3 @@
-import importlib
-
 import streamlit as st
 import yfinance as yf
 import pandas as pd
@@ -15,7 +13,6 @@ from charts import (
     sector_exposure_chart,
 )
 from metrics import (
-    MIN_TRADING_DAYS,
     annualized_return,
     annualized_volatility,
     excess_return_vs_benchmark,
@@ -27,34 +24,13 @@ from metrics import (
     tracking_error,
     var_95,
 )
-import portfolio as _portfolio_module
-
-_PORTFOLIO_EXPORTS = (
-    "add_tickers",
-    "apply_equal_weights",
-    "clean_holdings",
-    "default_portfolio",
-    "delete_portfolio",
-    "df_to_weights",
-    "latest_prices_from_close",
-    "list_portfolios",
-    "load_portfolio",
-    "load_sample_portfolio",
-    "normalize_weights",
-    "parse_csv",
-    "reconcile_weights",
-    "resolve_ticker_queries",
-    "resolve_ticker_query",
-    "save_portfolio",
-    "sector_weights",
-    "shares_from_weights",
-    "weights_are_valid",
-    "weights_from_shares",
-    "weights_sum",
+from data import (
+    has_recent_price,
+    load_comparison_returns,
+    load_returns,
+    resolve_sectors,
+    with_retry,
 )
-if not all(hasattr(_portfolio_module, name) for name in _PORTFOLIO_EXPORTS):
-    _portfolio_module = importlib.reload(_portfolio_module)
-
 from portfolio import (
     add_tickers,
     apply_equal_weights,
@@ -78,10 +54,6 @@ from portfolio import (
     weights_sum,
 )
 from theme import BRAND_ACCENT, BRAND_DEEP, BRAND_PRIMARY, css_variables
-import ui as _ui_module
-
-_ui_module = importlib.reload(_ui_module)
-
 from ui import (
     CHART_GUIDE,
     SAMPLE_PORTFOLIO_LABELS,
@@ -111,9 +83,13 @@ def _reset_portfolio_editor_widget() -> None:
 @st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Fetching market data…")
 def _download_close_prices(tickers: tuple[str, ...], period: str) -> pd.DataFrame:
     """Download adjusted close prices from yfinance (cached by tickers + period)."""
-    raw = yf.download(
-        list(tickers), period=period, progress=False, auto_adjust=True
-    )
+
+    def fetch() -> pd.DataFrame:
+        return yf.download(
+            list(tickers), period=period, progress=False, auto_adjust=True
+        )
+
+    raw = with_retry(fetch)
     if raw.empty:
         return pd.DataFrame()
 
@@ -123,98 +99,10 @@ def _download_close_prices(tickers: tuple[str, ...], period: str) -> pd.DataFram
     return close
 
 
-def fetch_returns(
-    tickers: list[str], period: str, benchmark: str
-) -> pd.DataFrame:
-    """Download price data, validate tickers, and return daily returns."""
-    all_tickers = list(dict.fromkeys([*tickers, benchmark]))
-    cache_key = tuple(sorted(all_tickers))
-
-    try:
-        close = _download_close_prices(cache_key, period)
-    except Exception as exc:
-        st.error(f"Failed to download data: {exc}")
-        st.stop()
-
-    if close.empty:
-        st.error("No data returned. Check tickers and try again.")
-        st.stop()
-
-    valid: dict[str, pd.Series] = {}
-    for ticker in all_tickers:
-        if ticker not in close.columns:
-            if ticker in tickers:
-                st.warning(f"**{ticker}**: invalid or unknown ticker")
-            continue
-
-        prices = close[ticker].dropna()
-        if ticker in tickers and len(prices) < MIN_TRADING_DAYS:
-            st.warning(
-                f"**{ticker}**: insufficient data ({len(prices)} trading days)"
-            )
-            continue
-
-        if ticker in tickers or ticker == benchmark:
-            valid[ticker] = prices
-
-    portfolio_tickers = [t for t in tickers if t in valid]
-    if not portfolio_tickers:
-        st.error("No valid tickers with sufficient data.")
-        st.stop()
-
-    close_df = pd.DataFrame({t: valid[t] for t in valid})
-    return close_df.pct_change().dropna()
-
-
-def fetch_comparison_returns(
-    tickers: list[str],
-    period: str,
-    align_index: pd.DatetimeIndex,
-) -> pd.DataFrame:
-    """Download and align comparison ticker returns to the main chart index."""
-    if not tickers:
-        return pd.DataFrame()
-
-    try:
-        close = _download_close_prices(tuple(sorted(tickers)), period)
-    except Exception as exc:
-        st.warning(f"Could not load comparison data: {exc}")
-        return pd.DataFrame()
-
-    if close.empty:
-        st.warning("No comparison data returned for the selected tickers.")
-        return pd.DataFrame()
-
-    comparison_returns = close.pct_change()
-    valid_columns: dict[str, pd.Series] = {}
-    for ticker in tickers:
-        if ticker not in comparison_returns.columns:
-            st.warning(f"**{ticker}**: could not load comparison data")
-            continue
-        series = comparison_returns[ticker].reindex(align_index)
-        if series.notna().sum() == 0:
-            st.warning(f"**{ticker}**: no overlapping comparison data")
-            continue
-        valid_columns[ticker] = series
-
-    if not valid_columns:
-        return pd.DataFrame()
-
-    return pd.DataFrame(valid_columns, index=align_index)
-
-
 @st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
 def _fetch_ticker_sectors(tickers: tuple[str, ...]) -> dict[str, str]:
-    """Fetch sector labels for tickers from Yahoo Finance."""
-    sectors: dict[str, str] = {}
-    for ticker in tickers:
-        try:
-            info = yf.Ticker(ticker).info
-            sector = info.get("sector") or info.get("industry") or "Unknown"
-            sectors[ticker] = str(sector)
-        except Exception:
-            sectors[ticker] = "Unknown"
-    return sectors
+    """Resolve sector labels, hitting the network only for unknown symbols."""
+    return resolve_sectors(tickers, lambda ticker: yf.Ticker(ticker).info)
 
 
 def _build_export_csv(
@@ -267,13 +155,7 @@ def _holdings_from_csv(uploaded) -> pd.DataFrame:
 
 def _ticker_has_price(symbol: str) -> bool:
     """Return True when Yahoo Finance returns a recent close for the symbol."""
-    try:
-        close = _download_close_prices((symbol,), "5d")
-        prices = latest_prices_from_close(close, [symbol])
-        price = prices.get(symbol)
-        return price is not None and price > 0
-    except Exception:
-        return False
+    return has_recent_price(symbol, _download_close_prices)
 
 
 def render_portfolio_editor() -> pd.DataFrame:
@@ -855,7 +737,16 @@ if holdings.empty:
     st.stop()
 
 tickers = holdings["ticker"].tolist()
-returns = fetch_returns(tickers, period, benchmark)
+returns_result = load_returns(tickers, period, benchmark, _download_close_prices)
+
+for ticker, reason in returns_result.dropped.items():
+    st.warning(f"**{ticker}**: {reason}")
+
+if not returns_result.ok:
+    st.error(returns_result.error)
+    st.stop()
+
+returns = returns_result.returns
 
 date_range = ""
 if returns.index.size > 0:
@@ -972,11 +863,13 @@ with tab_overview:
         placeholder="Select benchmarks or sector ETFs…",
     )
     compare_tickers = [t for t in comparison_choices if t not in chart_returns.columns]
-    comparison_returns = fetch_comparison_returns(
-        compare_tickers, period, chart_returns.index
+    comparison = load_comparison_returns(
+        compare_tickers, period, chart_returns.index, _download_close_prices
     )
+    for message in comparison.warnings:
+        st.warning(message)
     st.plotly_chart(
-        cumulative_returns_chart(chart_returns, comparison_returns),
+        cumulative_returns_chart(chart_returns, comparison.returns),
         width="stretch",
     )
     st.caption(CHART_GUIDE["cumulative"])
